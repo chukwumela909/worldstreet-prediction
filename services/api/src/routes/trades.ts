@@ -20,6 +20,15 @@ import { eventOrMarketId, outcomeId } from "../trading/ids.js";
 import { withMarketLock } from "../trading/market-lock.js";
 import { isPausedMarket } from "../trading/paused.js";
 import { checkBookLimit } from "../trading/book-limit.js";
+import { classifyMarket, MARKET_TYPE_LABEL } from "../trading/market-types.js";
+import {
+  checkBetWindow,
+  checkTypeLossLimits,
+  dailyLimitError,
+  stakedTodayOnType,
+  tighter,
+  typeStakeCaps,
+} from "../trading/type-limits.js";
 import { Position, Settlement, type IPosition } from "../trading/models.js";
 
 /**
@@ -183,6 +192,31 @@ export async function placeOrder(authUserId: string, body: TradeBody, log: Fasti
     throw new ApiError(409, "Betting on this market is closed for now", "MARKET_STOPPED");
   }
 
+  // the market's type and its own limits on top of the book's
+  // (market-types.ts, type-limits.ts): a count market's bet window, and
+  // the type's stake caps at this customer's stake level
+  const marketType = classifyMarket({
+    origin: event.origin,
+    eventTitle: event.title,
+    eventSlug: event.slug,
+    marketTitle: market.title,
+  });
+  const rule = settings.marketTypeRules[marketType];
+  checkBetWindow(event, marketType, rule);
+  const typeCaps =
+    rule.maxStakeKobo > 0 || rule.maxStakePerMarketKobo > 0 || rule.maxDailyStakeKobo > 0
+      ? await typeStakeCaps(authUserId, settings, rule)
+      : null;
+  if (typeCaps && typeCaps.maxStakeKobo > 0 && body.stakeKobo > typeCaps.maxStakeKobo) {
+    throw new ApiError(
+      400,
+      `Maximum stake on ${MARKET_TYPE_LABEL[marketType].toLowerCase()} markets is ${naira(typeCaps.maxStakeKobo)}`,
+      "STAKE_TOO_LARGE",
+      { maxStakeKobo: typeCaps.maxStakeKobo, type: marketType },
+    );
+  }
+  const perMarketCap = tighter(maxPerMarketKobo, typeCaps?.maxPerMarketKobo ?? 0);
+
   // A game stops taking bets at kickoff: in play, anyone watching knows
   // more than the price we copy. One whose kickoff no source states is
   // refused rather than guessed (trading/bayse.ts).
@@ -235,7 +269,7 @@ export async function placeOrder(authUserId: string, body: TradeBody, log: Fasti
   const rise = (await risesFor([market.id], settings)).get(market.id)?.get(outcome.id) ?? 0;
   const freshPriceKobo = quotedPriceKobo(
     outcome.priceKobo,
-    baseMarginBps(event.origin, settings),
+    baseMarginBps(event.origin, settings, marketType),
     rise,
   );
   if (freshPriceKobo < 1 || freshPriceKobo > 9_999) {
@@ -271,22 +305,30 @@ export async function placeOrder(authUserId: string, body: TradeBody, log: Fasti
 
     // the most one customer may stake on one market, all their bets on it
     // together — checked under the lock, so quick repeats can't slip past
-    if (maxPerMarketKobo > 0) {
+    if (perMarketCap > 0) {
       const [mine] = await Position.aggregate<{ staked: number }>([
         { $match: { authUserId, marketId: market.id, status: { $ne: "voided" } } },
         { $group: { _id: null, staked: { $sum: "$stakeKobo" } } },
       ]);
       const stakedKobo = mine?.staked ?? 0;
-      if (stakedKobo + body.stakeKobo > maxPerMarketKobo) {
-        const left = Math.max(maxPerMarketKobo - stakedKobo, 0);
+      if (stakedKobo + body.stakeKobo > perMarketCap) {
+        const left = Math.max(perMarketCap - stakedKobo, 0);
         throw new ApiError(
           409,
           left >= settings.minStakeKobo
-            ? `You can stake up to ${naira(maxPerMarketKobo)} on one market — ${naira(left)} more on this one`
-            : `You've reached the most you can stake on this market (${naira(maxPerMarketKobo)})`,
+            ? `You can stake up to ${naira(perMarketCap)} on one market — ${naira(left)} more on this one`
+            : `You've reached the most you can stake on this market (${naira(perMarketCap)})`,
           "MARKET_STAKE_LIMIT",
-          { stakedKobo, maxKobo: maxPerMarketKobo },
+          { stakedKobo, maxKobo: perMarketCap },
         );
+      }
+    }
+
+    // the most one customer may stake on this type of market in a day
+    if (typeCaps && typeCaps.maxDailyKobo > 0) {
+      const stakedToday = await stakedTodayOnType(authUserId, marketType);
+      if (stakedToday + body.stakeKobo > typeCaps.maxDailyKobo) {
+        throw dailyLimitError(marketType, stakedToday, typeCaps.maxDailyKobo, settings.minStakeKobo);
       }
     }
 
@@ -308,6 +350,16 @@ export async function placeOrder(authUserId: string, body: TradeBody, log: Fasti
         "MARKET_LIMIT_REACHED",
       );
     }
+
+    // the type's house-loss limits: per market, and the whole type today
+    await checkTypeLossLimits({
+      type: marketType,
+      rule,
+      marketId: market.id,
+      outcomeId: outcome.id,
+      stakeKobo: body.stakeKobo,
+      priceKobo: freshPriceKobo,
+    });
 
     // the whole book's limit: only a bet that adds to the worst case past
     // it is refused — the other side stays open — and the customer is
@@ -391,6 +443,7 @@ export async function placeOrder(authUserId: string, body: TradeBody, log: Fasti
         potentialPayoutKobo,
         status: "open",
         source: event.origin === "polymarket" ? "polymarket" : "local",
+        marketType,
         idempotencyKey,
       });
       return {

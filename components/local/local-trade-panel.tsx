@@ -154,7 +154,7 @@ interface Receipt {
 export function LocalTradePanel({ event }: { event: MarketEvent }) {
   // the stake limits are the API's: min so the ticket can explain the
   // floor before submitting, max so typing more clamps to it
-  const { quoteKobo, nearCertain, international, autoAdjusting, minStakeKobo, maxStakeKobo } =
+  const { quoteKobo, nearCertain, international, autoAdjusting, minStakeKobo, maxStakeFor } =
     useQuote();
   const { marketId, side, select, setSide } = useTradeSelection();
   const { user, openAuth } = useAuth();
@@ -194,6 +194,15 @@ export function LocalTradePanel({ event }: { event: MarketEvent }) {
     newIdempotencyKey().slice(0, 8),
   );
 
+  const binary = isBinary(event);
+  const market = event.markets.find((m) => m.id === marketId) ?? event.markets[0];
+  const labels = market.outcomeLabels ?? ["Yes", "No"];
+  const sideIndex = side === "yes" ? 0 : 1;
+  const marketLabel = market.groupItemTitle ?? market.question;
+  // the book's cap, or this kind of market's own when it's lower
+  // (social media counts, say — lib/market-types.ts)
+  const maxStakeKobo = maxStakeFor(event, marketLabel);
+
   const typedNaira = parseFloat(stakeText);
   const stakeKobo =
     Number.isFinite(typedNaira) && typedNaira > 0
@@ -201,12 +210,6 @@ export function LocalTradePanel({ event }: { event: MarketEvent }) {
       : 0;
   const setStakeKobo = (kobo: number) =>
     setStakeText(String(Math.min(kobo, maxStakeKobo) / 100));
-
-  const binary = isBinary(event);
-  const market = event.markets.find((m) => m.id === marketId) ?? event.markets[0];
-  const labels = market.outcomeLabels ?? ["Yes", "No"];
-  const sideIndex = side === "yes" ? 0 : 1;
-  const marketLabel = market.groupItemTitle ?? market.question;
   const question = binary ? market.question : event.title;
   const prediction = binary ? labels[sideIndex] : `${marketLabel} · ${labels[sideIndex]}`;
   const dueLabel = dateLabel(event.closesAt ?? event.endDate);
@@ -238,7 +241,7 @@ export function LocalTradePanel({ event }: { event: MarketEvent }) {
   );
   /** Our quote for a side of the selected market, its live rise included. */
   const sideQuote = (i: 0 | 1) =>
-    quoteKobo(event, market.outcomePrices[i], rise(market.id, market.outcomeIds?.[i]));
+    quoteKobo(event, market.outcomePrices[i], rise(market.id, market.outcomeIds?.[i]), marketLabel);
 
   const shownPriceKobo = sideQuote(sideIndex);
   const priceKobo = failure?.confirmPriceKobo ?? shownPriceKobo;
@@ -247,7 +250,7 @@ export function LocalTradePanel({ event }: { event: MarketEvent }) {
   // what the rise actually adds to the picked side — the ceiling can
   // swallow some of it — said under the answers when there is one
   const riseKobo =
-    shownPriceKobo > 0 ? shownPriceKobo - quoteKobo(event, market.outcomePrices[sideIndex]) : 0;
+    shownPriceKobo > 0 ? shownPriceKobo - quoteKobo(event, market.outcomePrices[sideIndex], 0, marketLabel) : 0;
   const riseNote = riseKobo > 0 ? riseNotice(riseKobo) : null;
 
   // no outcome ids or no quote: not on our book
@@ -255,7 +258,7 @@ export function LocalTradePanel({ event }: { event: MarketEvent }) {
   // priced above the desk's ceiling: almost decided, so not on sale
   const offSale =
     !mirror &&
-    nearCertain(event, market.outcomePrices[sideIndex], rise(market.id, market.outcomeIds?.[sideIndex]));
+    nearCertain(event, market.outcomePrices[sideIndex], rise(market.id, market.outcomeIds?.[sideIndex]), marketLabel);
   // the team behind the picked outcome on a game, for the reference's crest
   const team = event.game?.teams.find((t) => t.name === market.groupItemTitle);
   /** An answer pill's price: our quote when it trades here, the source's cents on a mirror. */

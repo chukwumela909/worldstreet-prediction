@@ -58,6 +58,11 @@ const userSchema = new Schema(
     stakeLevelAt: { type: Date, default: null },
     /** Every suspend, reinstate, lock and unlock, and stake level change, oldest first. */
     accountActions: { type: [accountActionSchema], default: [] },
+    /**
+     * Set when the customer unsubscribed from announcements (the link in
+     * every one, announcements.ts). Notices about their own money still go.
+     */
+    announcementsOptOutAt: { type: Date, default: null },
   },
   { timestamps: true },
 );

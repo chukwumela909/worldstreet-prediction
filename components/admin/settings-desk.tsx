@@ -15,6 +15,7 @@ import { isApiConfigured } from "@/lib/api-client";
 import { showToast } from "@/lib/toast-store";
 import { refreshAdminFx } from "@/lib/admin-money";
 import { FxCard, TestAlertButton } from "@/components/admin/local-desk";
+import { describeRuleChange, MarketTypesCard } from "@/components/admin/market-types-card";
 import {
   fetchBookSettings,
   updateBookSettings,
@@ -208,7 +209,10 @@ const FIELDS: Record<NumericBookSettingKey, NumberField> = {
 
 /** Page order — the groups below, flattened. */
 /** The settings this form edits — all but the topic lists, which Market controls edits. */
-type FormKey = Exclude<BookSettingKey, "pausedTopics" | "earlyCloseTopics" | "stoppedTopics">;
+type FormKey = Exclude<
+  BookSettingKey,
+  "pausedTopics" | "earlyCloseTopics" | "stoppedTopics" | "marketTypeRules"
+>;
 
 const ORDER: FormKey[] = [
   "internationalTrading",
@@ -587,6 +591,10 @@ export function SettingsDesk() {
             </p>
           )}
           <SettingsForm
+            state={state}
+            onSaved={(next) => setSaved({ state: next, over: resource.data })}
+          />
+          <MarketTypesCard
             state={state}
             onSaved={(next) => setSaved({ state: next, over: resource.data })}
           />
@@ -1321,7 +1329,14 @@ function History({ history }: { history: BookSettingChange[] }) {
               <span className="break-all text-secondary">{h.by}</span>
               <span className="text-tertiary"> · </span>
               <span className="font-semibold">
-                {labelOf(h.field)} {formatPair(h.field, h.from, h.to, " → ")}
+                {h.field === "marketTypeRules"
+                  ? `Market types — ${describeRuleChange(h.from, h.to)}`
+                  : `${labelOf(h.field)} ${formatPair(
+                      h.field,
+                      h.from as number | boolean | string[],
+                      h.to as number | boolean | string[],
+                      " → ",
+                    )}`}
               </span>
             </li>
           ))}

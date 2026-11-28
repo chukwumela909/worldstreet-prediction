@@ -1,4 +1,5 @@
 import { ApiError } from "../errors.js";
+import { windowFromText, type CountWindow } from "./market-types.js";
 
 /**
  * Backend Bayse Relay client — the pricing and resolution oracle for
@@ -40,6 +41,13 @@ export interface BayseEventLive {
   resolutionDate: string;
   /** True on the automated short-cycle series (15-min crypto etc.). */
   countdown: boolean;
+  /** Bayse's own category ("SOCIAL MEDIA", "SPORTS", …); "" when none. */
+  category: string;
+  /**
+   * A count market's counting window, from the description or rules
+   * (market-types.ts windowFromText); null when neither states one.
+   */
+  countWindow: CountWindow | null;
   markets: BayseMarketLive[];
   /**
    * Kickoff of the game the event is about, ISO. Absent when it isn't a
@@ -76,6 +84,9 @@ interface RawEvent {
   countdownType?: string;
   /** Set on a game's events (1X2, totals, …): the game in /v1/pm/sports/games. */
   sportGameId?: string;
+  category?: string;
+  /** "…publish from 12:00 AM - 12:59 PM WAT today, November 21, 2026" on a count market. */
+  description?: string;
   markets?: RawMarket[];
 }
 
@@ -115,6 +126,8 @@ function toLive(raw: RawEvent): BayseEventLive {
     closingDate: raw.closingDate ?? "",
     resolutionDate: raw.resolutionDate ?? "",
     countdown: Boolean(raw.displayCountdown || raw.countdownType),
+    category: raw.category ?? "",
+    countWindow: windowFromText(raw.description, ...(raw.markets ?? []).map((m) => m.rules)),
     markets,
   };
 }
@@ -145,6 +158,73 @@ export async function fetchBayseEvent(eventId: string): Promise<BayseEventLive> 
   const live = toLive(raw);
   const kickoff = await kickoffOf(raw);
   return kickoff === undefined ? live : { ...live, kickoff };
+}
+
+/* ---------------- the open list ---------------- */
+
+/** What the Categories page needs from each open event: just enough to classify it. */
+export interface BayseOpenEvent {
+  id: string;
+  slug: string;
+  title: string;
+  category: string;
+  marketTitles: string[];
+}
+
+interface RawEventsPage {
+  events?: RawEvent[];
+  pagination?: { lastPage?: number };
+}
+
+const OPEN_TTL_MS = 5 * 60_000;
+/** Relay listed ~38 open pages of 20 when written; this is the ceiling. */
+const MAX_OPEN_PAGES = 60;
+const OPEN_PAGE_BATCH = 10;
+
+let openList: { events: BayseOpenEvent[]; at: number } | null = null;
+let openLoading: Promise<BayseOpenEvent[] | null> | null = null;
+
+const toOpen = (raw: RawEvent): BayseOpenEvent => ({
+  id: raw.id,
+  slug: raw.slug,
+  title: raw.title,
+  category: raw.category ?? "",
+  marketTitles: (raw.markets ?? []).map((m) => m.title),
+});
+
+/**
+ * Every open event on Bayse (NGN), lightly — for counting what's on offer
+ * by type, never for pricing. Kept five minutes, then served stale while
+ * a fresh one loads (~40 pages); null when Relay is down and nothing was
+ * fetched before.
+ */
+export async function fetchOpenBayseEvents(): Promise<BayseOpenEvent[] | null> {
+  if (openList && Date.now() - openList.at < OPEN_TTL_MS) return openList.events;
+  const loading = (openLoading ??= (async () => {
+    try {
+      const page = (n: number) =>
+        relayGet<RawEventsPage>(`/v1/pm/events?page=${n}&size=20&status=open&currency=NGN`);
+      const first = await page(1);
+      const last = Math.min(first.pagination?.lastPage ?? 1, MAX_OPEN_PAGES);
+      const events = [...(first.events ?? [])];
+      for (let start = 2; start <= last; start += OPEN_PAGE_BATCH) {
+        const batch = await Promise.all(
+          Array.from({ length: Math.min(OPEN_PAGE_BATCH, last - start + 1) }, (_, i) => page(start + i)),
+        );
+        for (const p of batch) events.push(...(p.events ?? []));
+      }
+      const seen = new Set<string>();
+      const list = events.filter((e) => e.id && !seen.has(e.id) && seen.add(e.id)).map(toOpen);
+      openList = { events: list, at: Date.now() };
+      return list;
+    } catch {
+      return openList?.events ?? null;
+    }
+  })().finally(() => {
+    openLoading = null;
+  }));
+  // a stale list now beats a fresh one in ~15s: refresh behind it
+  return openList ? openList.events : loading;
 }
 
 /* ---------------- kickoff ---------------- */

@@ -16,7 +16,9 @@ import {
   GlobeAltIcon as Open,
   InboxIcon as Today,
   MagnifyingGlassIcon as Search,
+  MegaphoneIcon as Announce,
   ShieldExclamationIcon as Action,
+  Squares2X2Icon as Categories,
   UsersIcon as Users,
   XMarkIcon as X,
 } from "@heroicons/react/24/outline";
@@ -70,6 +72,7 @@ const NAV: { title?: string; pages: NavPage[] }[] = [
     pages: [
       { href: "/admin/markets", label: "Our markets", icon: Markets },
       { href: "/admin/markets/open", label: "All open", icon: Open },
+      { href: "/admin/markets/categories", label: "Categories", icon: Categories },
     ],
   },
   {
@@ -78,6 +81,7 @@ const NAV: { title?: string; pages: NavPage[] }[] = [
       { href: "/admin/customers", label: "People", icon: Users },
       { href: "/admin/customers/flagged", label: "Flagged", icon: Flag },
       { href: "/admin/customers/action", label: "Take action", icon: Action },
+      { href: "/admin/customers/announcements", label: "Announcements", icon: Announce },
     ],
   },
   {

@@ -1,4 +1,5 @@
 import type { MarketOrigin } from "./events.js";
+import type { MarketType } from "./market-types.js";
 import { openRiskByMarket } from "./risk.js";
 import type { BookSettings } from "./settings.js";
 
@@ -31,10 +32,22 @@ import type { BookSettings } from "./settings.js";
 export const MAX_QUOTED_KOBO = 9_900;
 const PAYOUT_PER_SHARE_KOBO = 10_000;
 
-export function baseMarginBps(origin: MarketOrigin, settings: BookSettings): number {
-  if (origin === "bayse") return settings.localSpreadBps;
-  if (origin === "polymarket") return settings.polymarketSpreadBps;
-  return 0; // our own markets: the desk's prices are the margin
+/**
+ * The house's base margin on a market: the book's spread for its source,
+ * plus its type's extra spread (settings.marketTypeRules, market-types.ts)
+ * — a thin, gameable kind of market costs more to back. The web adds the
+ * same extra (lib/book.ts), from the words and spreads the pricing feed
+ * publishes, so the price shown is the price charged.
+ */
+export function baseMarginBps(
+  origin: MarketOrigin,
+  settings: BookSettings,
+  type: MarketType = "other",
+): number {
+  const extra = settings.marketTypeRules?.[type]?.extraSpreadBps ?? 0;
+  if (origin === "bayse") return settings.localSpreadBps + extra;
+  if (origin === "polymarket") return settings.polymarketSpreadBps + extra;
+  return extra; // our own markets: the desk's prices are the margin
 }
 
 /**

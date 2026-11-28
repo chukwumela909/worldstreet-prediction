@@ -42,7 +42,8 @@ import {
   previewReversal,
   runReversalBatch,
 } from "../trading/reversals.js";
-import { getProfitAndLoss } from "../trading/pnl.js";
+import { getProfitAndLoss, getProfitByType } from "../trading/pnl.js";
+import { getCategories } from "../trading/categories.js";
 import { getAdminOverview } from "../trading/overview.js";
 import { getPausedRefunds } from "../trading/pause-refunds.js";
 import { getAbuseWatch } from "../trading/abuse.js";
@@ -170,6 +171,8 @@ const settingsBody = z
     earlyCloseTopics: z.array(z.string().max(80)).max(50),
     withdrawalReviewKobo: z.number().int(),
     maxBookLossKobo: z.number().int(),
+    // per-type limits: only the types and fields sent change (settings.ts checkTypeRules)
+    marketTypeRules: z.record(z.string(), z.record(z.string(), z.number().int())),
   })
   .partial()
   .strict();
@@ -287,6 +290,26 @@ export const adminRoutes: FastifyPluginAsync = async (rawApp) => {
   app.get("/admin/pnl", async (request) => {
     await requireAdmin(request);
     return { success: true, data: await getProfitAndLoss() };
+  });
+
+  /**
+   * Where the book makes and loses money: settled bets by market type,
+   * over the same windows, with each type's top winners (trading/pnl.ts).
+   */
+  app.get("/admin/pnl/by-type", async (request) => {
+    await requireAdmin(request);
+    return { success: true, data: await getProfitByType() };
+  });
+
+  /**
+   * Every market type and its words, most popular first — what's open,
+   * today's betting, the week's result and the pause/stop state
+   * (trading/categories.ts). The page's buttons save the topic lists
+   * through PUT /admin/settings.
+   */
+  app.get("/admin/categories", async (request) => {
+    await requireAdmin(request);
+    return { success: true, data: await getCategories() };
   });
 
   /** The book's pricing and limits, their defaults, bounds and change log. */

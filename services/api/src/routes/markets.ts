@@ -4,6 +4,7 @@ import { z } from "zod";
 import { ApiError } from "../errors.js";
 import { getBookSettings } from "../trading/settings.js";
 import { isPausedMarket } from "../trading/paused.js";
+import { MARKET_TYPES, TYPE_ORDER, TYPE_WORDS } from "../trading/market-types.js";
 import { risesFor } from "../trading/margin.js";
 import { eventOrMarketId } from "../trading/ids.js";
 import { WorldstreetEvent, WorldstreetMarket } from "../trading/models.js";
@@ -53,6 +54,19 @@ export const marketRoutes: FastifyPluginAsync = async (rawApp) => {
         pausedTopics: s.pausedTopics,
         minStakeKobo: s.minStakeKobo,
         maxStakeKobo: s.maxStakeKobo,
+        // the types the book prices apart (market-types.ts): the words that
+        // decide a market's type, in the order they're tried, and each
+        // type's extra spread and per-bet cap — so the web quotes and caps
+        // exactly what the trade route charges
+        marketTypes: {
+          order: TYPE_ORDER,
+          words: TYPE_WORDS,
+          extraSpreadBps: Object.fromEntries(MARKET_TYPES.map((t) => [t, s.marketTypeRules[t].extraSpreadBps])),
+          maxStakeKobo: Object.fromEntries(MARKET_TYPES.map((t) => [t, s.marketTypeRules[t].maxStakeKobo])),
+          // a count market's bets stop this many hours into its count
+          // (trading/type-limits.ts), so cards and the slip close on time
+          betWindowHours: Object.fromEntries(MARKET_TYPES.map((t) => [t, s.marketTypeRules[t].betWindowHours])),
+        },
       },
     };
   });

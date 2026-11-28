@@ -98,9 +98,10 @@ export function useOutcomePills(event: MarketEvent): (market: Market, side: 0 | 
     const label = (m.outcomeLabels ?? ["Yes", "No"])[i];
     if (!tradeable) return `${label} ${toCents(m.outcomePrices[i])}`;
     const r = rise(m.id, m.outcomeIds?.[i]);
+    const title = m.groupItemTitle ?? m.question;
     // almost decided: priced above the desk's ceiling, so not sold
-    if (nearCertain(event, m.outcomePrices[i], r)) return `${label} · not on sale`;
-    return `Buy ${label} ${formatQuote(quoteKobo(event, m.outcomePrices[i], r))}`;
+    if (nearCertain(event, m.outcomePrices[i], r, title)) return `${label} · not on sale`;
+    return `Buy ${label} ${formatQuote(quoteKobo(event, m.outcomePrices[i], r, title))}`;
   };
 }
 

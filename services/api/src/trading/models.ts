@@ -153,11 +153,18 @@ const positionSchema = new Schema(
     reversalReason: { type: String },
     /** When the customer was emailed about the reversal. */
     reversalNotifiedAt: { type: Date },
+    /**
+     * The market's type when the bet was placed (market-types.ts), for the
+     * per-type daily limits and the profit-by-type report. Unset on bets
+     * from before types existed; those are classified from their titles.
+     */
+    marketType: { type: String },
   },
   { timestamps: true },
 );
 
 positionSchema.index({ status: 1, eventId: 1 });
+positionSchema.index({ marketType: 1, createdAt: -1 });
 
 export type IPosition = InferSchemaType<typeof positionSchema> & {
   _id: mongoose.Types.ObjectId;
@@ -229,6 +236,8 @@ const bookSettingsSchema = new Schema(
     earlyCloseTopics: { type: [String], default: undefined },
     withdrawalReviewKobo: { type: Number },
     maxBookLossKobo: { type: Number },
+    /** Limits per type of market (settings.ts MarketTypeRules); unset = the defaults. */
+    marketTypeRules: { type: Schema.Types.Mixed, default: undefined },
     /** Email of the admin behind the last change. */
     updatedBy: { type: String },
   },

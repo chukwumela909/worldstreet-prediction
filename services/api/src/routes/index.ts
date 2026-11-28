@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
 import { adminRoutes } from "./admin.js";
 import { adminMarketRoutes } from "./admin-markets.js";
+import { announcementRoutes } from "./announcements.js";
 import { leaderboardRoutes } from "./leaderboard.js";
 import { marketRoutes } from "./markets.js";
 import { ngnWalletRoutes } from "./ngn-wallet.js";
@@ -19,4 +20,5 @@ export const apiRoutes: FastifyPluginAsync = async (app) => {
   await app.register(supportRoutes);
   await app.register(adminRoutes);
   await app.register(adminMarketRoutes);
+  await app.register(announcementRoutes);
 };

@@ -1,6 +1,7 @@
 import { isLocalBook, type MarketEvent } from "@/types/market";
 import type { BookPricing } from "@/lib/book-pricing";
 import { formatNaira, toMultiplier } from "@/lib/format";
+import { marketTypeOf } from "@/lib/market-types";
 
 /**
  * Prices on WorldStreet's book — what one ₦100 share actually costs here,
@@ -14,6 +15,11 @@ import { formatNaira, toMultiplier } from "@/lib/format";
  *   international (Polymarket) one at Polymarket's price plus
  *   `polymarketSpreadBps`, and only while the API's international
  *   switch is on — off, it's a display-only mirror with no quote here.
+ * - **Type extra.** A thin, gameable kind of market (social media post
+ *   counts, say) adds its type's `extraSpreadBps` on top, whatever the
+ *   source; the type comes from words in the titles (lib/market-types.ts,
+ *   the words and spreads from the pricing feed's `marketTypes`). Pass
+ *   the market's own title where it's known — the API reads it too.
  * - **Auto-rise.** On the side of a market where the house stands to
  *   lose, the API raises the price 1 point for every
  *   `autoSpreadStepKobo` it stands to lose, with no cap short of the
@@ -50,12 +56,35 @@ export const DEFAULT_MAX_STAKE_KOBO = 5_000_000;
  * unknown).
  */
 export function baseSpreadBps(
-  event: Pick<MarketEvent, "source">,
+  event: QuoteEvent,
   pricing: BookPricing | null,
+  marketTitle?: string,
 ): number | null {
-  if (event.source === "worldstreet") return 0; // desk-priced, margin built in
-  if (event.source === "bayse") return pricing?.localSpreadBps ?? 0;
-  return pricing?.internationalTrading === true ? pricing.polymarketSpreadBps : null;
+  const extra = typeExtraBps(event, pricing, marketTitle);
+  if (event.source === "worldstreet") return extra; // desk-priced, margin built in
+  if (event.source === "bayse") return (pricing?.localSpreadBps ?? 0) + extra;
+  return pricing?.internationalTrading === true ? pricing.polymarketSpreadBps + extra : null;
+}
+
+/** What a quote reads off an event: its source, and the titles its type comes from. */
+export type QuoteEvent = Pick<MarketEvent, "source"> & Partial<Pick<MarketEvent, "title" | "slug">>;
+
+/** The market's type extra, bps — 0 without pricing or for a type with none. */
+function typeExtraBps(event: QuoteEvent, pricing: BookPricing | null, marketTitle?: string): number {
+  const feed = pricing?.marketTypes;
+  if (!feed) return 0;
+  return feed.extraSpreadBps[marketTypeOf(feed, event, marketTitle)] ?? 0;
+}
+
+/**
+ * The type's own per-bet cap, kobo, before the customer's stake level —
+ * 0 when the type has none (the book's own applies). The API scales it
+ * by the customer's level like the book's; the slip shows the smaller.
+ */
+export function typeMaxStakeKobo(event: QuoteEvent, pricing: BookPricing | null, marketTitle?: string): number {
+  const feed = pricing?.marketTypes;
+  if (!feed) return 0;
+  return feed.maxStakeKobo[marketTypeOf(feed, event, marketTitle)] ?? 0;
 }
 
 /**
@@ -77,12 +106,13 @@ export function marginedPriceKobo(rawKobo: number, baseBps: number, riseBps: num
  * API's pricing is known.
  */
 export function quoteKobo(
-  event: Pick<MarketEvent, "source">,
+  event: QuoteEvent,
   decimalPrice: string,
   pricing: BookPricing | null,
   riseBps = 0,
+  marketTitle?: string,
 ): number {
-  const quote = uncappedQuoteKobo(event, decimalPrice, pricing, riseBps);
+  const quote = uncappedQuoteKobo(event, decimalPrice, pricing, riseBps, marketTitle);
   return overCeiling(quote, pricing) ? 0 : quote;
 }
 
@@ -93,12 +123,13 @@ export function quoteKobo(
  * of a bare "—"; the API refuses it with NEAR_CERTAIN.
  */
 export function isNearCertain(
-  event: Pick<MarketEvent, "source">,
+  event: QuoteEvent,
   decimalPrice: string,
   pricing: BookPricing | null,
   riseBps = 0,
+  marketTitle?: string,
 ): boolean {
-  return overCeiling(uncappedQuoteKobo(event, decimalPrice, pricing, riseBps), pricing);
+  return overCeiling(uncappedQuoteKobo(event, decimalPrice, pricing, riseBps, marketTitle), pricing);
 }
 
 function overCeiling(quoteKobo: number, pricing: BookPricing | null): boolean {
@@ -108,12 +139,13 @@ function overCeiling(quoteKobo: number, pricing: BookPricing | null): boolean {
 
 /** The price rule before the desk's ceiling. */
 function uncappedQuoteKobo(
-  event: Pick<MarketEvent, "source">,
+  event: QuoteEvent,
   decimalPrice: string,
   pricing: BookPricing | null,
   riseBps: number,
+  marketTitle?: string,
 ): number {
-  const base = baseSpreadBps(event, pricing);
+  const base = baseSpreadBps(event, pricing, marketTitle);
   if (base === null) return 0;
   const p = parseFloat(decimalPrice);
   if (!Number.isFinite(p)) return 0;
@@ -133,13 +165,14 @@ export function formatQuote(kobo: number): string {
  * (lib/format's toMultiplier, same rounding).
  */
 export function quoteMultiplier(
-  event: Pick<MarketEvent, "source">,
+  event: QuoteEvent,
   decimalPrice: string,
   pricing: BookPricing | null,
   riseBps = 0,
+  marketTitle?: string,
 ): string {
-  if (baseSpreadBps(event, pricing) === null) return toMultiplier(decimalPrice);
-  const kobo = quoteKobo(event, decimalPrice, pricing, riseBps);
+  if (baseSpreadBps(event, pricing, marketTitle) === null) return toMultiplier(decimalPrice);
+  const kobo = quoteKobo(event, decimalPrice, pricing, riseBps, marketTitle);
   if (kobo <= 0 || kobo >= PAYOUT_PER_SHARE_KOBO) return "—";
   const m = PAYOUT_PER_SHARE_KOBO / kobo;
   const digits = m < 10 ? 2 : m < 100 ? 1 : 0;

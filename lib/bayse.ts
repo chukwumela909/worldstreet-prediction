@@ -1,7 +1,9 @@
 import { unstable_cache } from "next/cache";
 import type { Category, Market, MarketEvent } from "@/types/market";
 import type { SeriesPoint } from "@/lib/series";
-import { getPausedTopics, isPaused } from "@/lib/paused";
+import { isPaused } from "@/lib/paused";
+import { getBookPricing } from "@/lib/book-pricing";
+import { countClose, marketTypeOf, windowFromText, type MarketTypesFeed } from "@/lib/market-types";
 
 /**
  * Server-side data layer for the Bayse Relay API
@@ -201,10 +203,53 @@ function kickoffMs(raw: BayseEvent, starts: GameStarts): number | undefined {
   return times.length > 0 ? Math.min(...times) : NaN;
 }
 
+/** The earliest of an ISO time and epoch-ms times, as ISO; undefined when none is valid. */
+function earliestIso(iso: string | undefined, ...ms: (number | undefined)[]): string | undefined {
+  const times = [iso ? Date.parse(iso) : NaN, ...ms.map((t) => t ?? NaN)].filter((t) => !Number.isNaN(t));
+  if (times.length === 0) return iso;
+  const first = Math.min(...times);
+  // keep Bayse's own string when it is the earliest, as before
+  return iso && Date.parse(iso) === first ? iso : new Date(first).toISOString();
+}
+
 /** A game that has kicked off — no longer bought here, so off the boards. */
 function hasKickedOff(raw: BayseEvent, starts: GameStarts): boolean {
   const kickoff = kickoffMs(raw, starts);
   return kickoff !== undefined && !Number.isNaN(kickoff) && Date.now() >= kickoff;
+}
+
+/** What the desk has set that changes how a Bayse event shows: paused topics and market types. */
+export interface BookRules {
+  paused: readonly string[];
+  types: MarketTypesFeed | null;
+}
+
+const NO_RULES: BookRules = { paused: [], types: null };
+
+/** The desk's rules from the API's pricing feed (cached ~60s); none without one. */
+async function getBookRules(): Promise<BookRules> {
+  const pricing = await getBookPricing();
+  return { paused: pricing?.pausedTopics ?? [], types: pricing?.marketTypes ?? null };
+}
+
+/**
+ * When a count market stops taking bets, from the counting window Bayse
+ * writes into its description or rules: the count's end (a "by 1PM"
+ * market's closingDate is empty and its resolutionDate is midnight), or
+ * a few hours into the count for a type with a bet window. The API
+ * stops it at the same moment (services/api trading/events.ts closingOf,
+ * trading/type-limits.ts). undefined when the count doesn't limit it;
+ * null when it takes no bets at all (a windowed type that states no count).
+ */
+function countCloseMs(raw: BayseEvent, types: MarketTypesFeed | null): number | null | undefined {
+  const window = windowFromText(raw.description, ...(raw.markets ?? []).map((m) => m.rules));
+  // the narrowest type among its markets, as the API reads each one
+  const kinds = (raw.markets?.length ? raw.markets : [{ title: "" }]).map((m) =>
+    marketTypeOf(types, { source: "bayse", title: raw.title, slug: raw.slug }, m.title),
+  );
+  const order = types?.order ?? [];
+  const type = order.find((t) => kinds.includes(t)) ?? "other";
+  return countClose(types, type, window);
 }
 
 /**
@@ -214,9 +259,9 @@ function hasKickedOff(raw: BayseEvent, starts: GameStarts): boolean {
 export function toBayseMarketEvent(
   raw: BayseEvent,
   starts: GameStarts = {},
-  paused: readonly string[] = [],
+  rules: BookRules = NO_RULES,
 ): MarketEvent | null {
-  if (isPaused(paused, raw.title, raw.slug, ...(raw.markets ?? []).map((m) => m.title))) {
+  if (isPaused(rules.paused, raw.title, raw.slug, ...(raw.markets ?? []).map((m) => m.title))) {
     return null;
   }
   const single = raw.type === "SINGLE_MARKET";
@@ -235,13 +280,14 @@ export function toBayseMarketEvent(
   ];
   // a game closes at kickoff, not at Bayse's closingDate three hours on
   const kickoff = kickoffMs(raw, starts);
+  // …and a count market when its count ends (or its bet window does)
+  const counted = countCloseMs(raw, rules.types);
   const bayseCloses = raw.closingDate || raw.resolutionDate || undefined;
-  const closesAt =
-    kickoff !== undefined &&
-    !Number.isNaN(kickoff) &&
-    (!bayseCloses || kickoff < Date.parse(bayseCloses))
-      ? new Date(kickoff).toISOString()
-      : bayseCloses;
+  const closesAt = earliestIso(
+    bayseCloses,
+    kickoff !== undefined && !Number.isNaN(kickoff) ? kickoff : undefined,
+    typeof counted === "number" ? counted : undefined,
+  );
 
   return {
     id: raw.id,
@@ -257,8 +303,9 @@ export function toBayseMarketEvent(
     volume: String(raw.totalVolume ?? 0),
     endDate: (raw.closingDate || raw.resolutionDate || "").slice(0, 10),
     closesAt,
-    // a game with no stated kickoff: the API won't take bets on it
-    ...(kickoff !== undefined && Number.isNaN(kickoff) && { tradingOpen: false }),
+    // a game with no stated kickoff, or a windowed count with no stated
+    // count: the API won't take bets on it
+    ...(((kickoff !== undefined && Number.isNaN(kickoff)) || counted === null) && { tradingOpen: false }),
     countdown: Boolean(raw.displayCountdown || raw.countdownType) || undefined,
     markets,
     source: "bayse",
@@ -344,9 +391,9 @@ const getGameStarts = (): Promise<GameStarts> => fetchGameStarts().catch(() => (
  */
 export const getBayseEvents = unstable_cache(
   async (): Promise<MarketEvent[]> => {
-    const [starts, paused, ...pages] = await Promise.all([
+    const [starts, rules, ...pages] = await Promise.all([
       getGameStarts(),
-      getPausedTopics(),
+      getBookRules(),
       ...[1, 2].map((page) =>
         relayFetch<{ events?: BayseEvent[] }>("/v1/pm/events", {
           page,
@@ -359,7 +406,7 @@ export const getBayseEvents = unstable_cache(
     return pages
       .flatMap((p) => p.events ?? [])
       .filter((raw) => !hasKickedOff(raw, starts))
-      .map((raw) => toBayseMarketEvent(raw, starts, paused))
+      .map((raw) => toBayseMarketEvent(raw, starts, rules))
       .filter((e): e is MarketEvent => e !== null);
   },
   ["bayse-events"],
@@ -396,9 +443,9 @@ export const getBayseEventsPage = unstable_cache(
     if (!Number.isInteger(page) || page < 1 || page > BAYSE_MAX_PAGE) {
       throw new RangeError(`Bayse page out of range: ${page}`);
     }
-    const [starts, paused, raw] = await Promise.all([
+    const [starts, rules, raw] = await Promise.all([
       getGameStarts(),
-      getPausedTopics(),
+      getBookRules(),
       relayFetch<BayseEventsResponse>("/v1/pm/events", {
         page,
         size: BAYSE_PAGE_SIZE,
@@ -414,7 +461,7 @@ export const getBayseEventsPage = unstable_cache(
     return {
       events: rows
         .filter((r) => !hasKickedOff(r, starts))
-        .map((r) => toBayseMarketEvent(r, starts, paused))
+        .map((r) => toBayseMarketEvent(r, starts, rules))
         .filter((e): e is MarketEvent => e !== null),
       hasMore,
     };
@@ -428,7 +475,7 @@ export const getBayseEventBySlug = unstable_cache(
   async (slug: string): Promise<MarketEvent | null> => {
     let raw: BayseEvent;
     const starts = getGameStarts();
-    const paused = getPausedTopics();
+    const rules = getBookRules();
     try {
       raw = await relayFetch<BayseEvent>(
         `/v1/pm/events/slug/${encodeURIComponent(slug)}`,
@@ -438,7 +485,7 @@ export const getBayseEventBySlug = unstable_cache(
       if (err instanceof BayseApiError && err.status === 404) return null;
       throw err;
     }
-    return toBayseMarketEvent(raw, await starts, await paused);
+    return toBayseMarketEvent(raw, await starts, await rules);
   },
   ["bayse-event-by-slug"],
   { revalidate: DEFAULT_REVALIDATE_SECONDS, tags: ["bayse"] },
@@ -454,7 +501,7 @@ export const getBayseEventLive = unstable_cache(
   async (slug: string): Promise<MarketEvent | null> => {
     let raw: BayseEvent;
     const starts = getGameStarts();
-    const paused = getPausedTopics();
+    const rules = getBookRules();
     try {
       raw = await relayFetch<BayseEvent>(
         `/v1/pm/events/slug/${encodeURIComponent(slug)}`,
@@ -464,7 +511,7 @@ export const getBayseEventLive = unstable_cache(
       if (err instanceof BayseApiError && err.status === 404) return null;
       throw err;
     }
-    return toBayseMarketEvent(raw, await starts, await paused);
+    return toBayseMarketEvent(raw, await starts, await rules);
   },
   ["bayse-event-live"],
   { revalidate: LIVE_REVALIDATE_SECONDS, tags: ["bayse"] },

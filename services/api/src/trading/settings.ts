@@ -1,5 +1,6 @@
 import { config } from "../config.js";
 import { ApiError } from "../errors.js";
+import { MARKET_TYPES, type MarketType } from "./market-types.js";
 import { BookSettingsDoc, SettingsChange } from "./models.js";
 
 /**
@@ -111,6 +112,88 @@ export interface BookSettings {
    * flagged, whatever its size.
    */
   withdrawalReviewKobo: number;
+  /**
+   * Limits per type of market (market-types.ts), on top of the book's own.
+   * Every field 0 = off; the tighter of a type's limit and the book's wins.
+   */
+  marketTypeRules: MarketTypeRules;
+}
+
+/** One type's limits; every field 0 = off. */
+export interface MarketTypeRule {
+  /** Added to the base margin on this type's markets (bps of a ₦100 share). */
+  extraSpreadBps: number;
+  /** Most per bet. */
+  maxStakeKobo: number;
+  /** Most per customer per market, all their bets on it together. */
+  maxStakePerMarketKobo: number;
+  /** Most per customer per day (WAT) across every market of the type — the brake on repeat betting. */
+  maxDailyStakeKobo: number;
+  /** The house's loss limit per market of the type (payouts beyond stakes, if it all went wrong). */
+  maxMarketLossKobo: number;
+  /**
+   * The house's loss limit for the whole type today: today's settled
+   * result plus the worst case on its open bets. Reached, every market of
+   * the type refuses bets until midnight WAT.
+   */
+  maxDailyLossKobo: number;
+  /**
+   * Count markets take bets only in the first this-many hours of the
+   * counting window they state; one that states none takes no bets.
+   */
+  betWindowHours: number;
+}
+
+export type MarketTypeRules = Record<MarketType, MarketTypeRule>;
+export const RULE_FIELDS = [
+  "extraSpreadBps",
+  "maxStakeKobo",
+  "maxStakePerMarketKobo",
+  "maxDailyStakeKobo",
+  "maxMarketLossKobo",
+  "maxDailyLossKobo",
+  "betWindowHours",
+] as const satisfies readonly (keyof MarketTypeRule)[];
+
+/** Inclusive bounds for each rule field. */
+export const RULE_LIMITS: Record<keyof MarketTypeRule, { min: number; max: number }> = {
+  extraSpreadBps: { min: 0, max: 3_000 }, // up to 30 points
+  maxStakeKobo: { min: 0, max: 1_000_000_000 },
+  maxStakePerMarketKobo: { min: 0, max: 10_000_000_000 },
+  maxDailyStakeKobo: { min: 0, max: 10_000_000_000 },
+  maxMarketLossKobo: { min: 0, max: 100_000_000_000 },
+  maxDailyLossKobo: { min: 0, max: 100_000_000_000 },
+  betWindowHours: { min: 0, max: 24 },
+};
+
+const NO_RULE: MarketTypeRule = {
+  extraSpreadBps: 0,
+  maxStakeKobo: 0,
+  maxStakePerMarketKobo: 0,
+  maxDailyStakeKobo: 0,
+  maxMarketLossKobo: 0,
+  maxDailyLossKobo: 0,
+  betWindowHours: 0,
+};
+
+/**
+ * What a fresh database runs on. Social media counts come back under
+ * tight limits (docs: the November 2026 losses — bets after the count
+ * was known, at a thin pool's price, again and again); every other type
+ * runs on the book's own limits until the desk sets its own.
+ */
+function defaultTypeRules(): MarketTypeRules {
+  const rules = Object.fromEntries(MARKET_TYPES.map((t) => [t, { ...NO_RULE }])) as MarketTypeRules;
+  rules.social = {
+    extraSpreadBps: 800, // 10 points over Bayse with the base 2
+    maxStakeKobo: 200_000, // ₦2,000 a bet
+    maxStakePerMarketKobo: 500_000, // ₦5,000 per customer per market
+    maxDailyStakeKobo: 1_000_000, // ₦10,000 per customer per day
+    maxMarketLossKobo: 5_000_000, // ₦50,000 per market
+    maxDailyLossKobo: 10_000_000, // ₦100,000 a day, all social markets
+    betWindowHours: 2, // the first 2 hours of each count
+  };
+  return rules;
 }
 
 export type SettingKey = keyof BookSettings;
@@ -118,7 +201,7 @@ export type SettingKey = keyof BookSettings;
 type TopicKey = "pausedTopics" | "earlyCloseTopics" | "stoppedTopics";
 const isTopicKey = (key: SettingKey): key is TopicKey =>
   key === "pausedTopics" || key === "earlyCloseTopics" || key === "stoppedTopics";
-type NumericKey = Exclude<SettingKey, "internationalTrading" | TopicKey>;
+type NumericKey = Exclude<SettingKey, "internationalTrading" | TopicKey | "marketTypeRules">;
 
 /** At most this many paused topics, each 2–40 characters. */
 const MAX_PAUSED_TOPICS = 20;
@@ -175,6 +258,7 @@ export const SETTING_KEYS: readonly SettingKey[] = [
   "stoppedTopics",
   "reducedStakePct",
   "restrictedStakePct",
+  "marketTypeRules",
 ];
 
 /**
@@ -213,7 +297,23 @@ export function defaultSettings(): BookSettings {
     earlyCloseTopics: ["x posts", "likes"],
     withdrawalReviewKobo: 10_000_000, // ₦100,000 a day
     maxBookLossKobo: 200_000_000, // ₦2,000,000 — twice the loss alert line
+    marketTypeRules: defaultTypeRules(),
   };
+}
+
+/** Stored rules over the defaults, field by field: a type or field never set keeps its default. */
+function mergeTypeRules(stored: unknown): MarketTypeRules {
+  const out = defaultTypeRules();
+  if (!stored || typeof stored !== "object") return out;
+  for (const type of MARKET_TYPES) {
+    const row = (stored as Record<string, unknown>)[type];
+    if (!row || typeof row !== "object") continue;
+    for (const field of RULE_FIELDS) {
+      const v = (row as Record<string, unknown>)[field];
+      if (typeof v === "number" && Number.isFinite(v)) out[type][field] = v;
+    }
+  }
+  return out;
 }
 
 const ROW_KEY = "book";
@@ -227,6 +327,8 @@ function merge(row: Partial<Record<SettingKey, unknown>> | null): BookSettings {
     const v = row[key];
     if (key === "internationalTrading") {
       if (typeof v === "boolean") out.internationalTrading = v;
+    } else if (key === "marketTypeRules") {
+      out.marketTypeRules = mergeTypeRules(v);
     } else if (isTopicKey(key)) {
       if (Array.isArray(v) && v.every((t) => typeof t === "string")) {
         out[key] = normalizeTopics(v);
@@ -252,10 +354,12 @@ export function clearSettingsCache(): void {
   cache = null;
 }
 
+export type SettingValue = number | boolean | string[] | MarketTypeRules;
+
 export interface SettingsChangeRecord {
   field: SettingKey;
-  from: number | boolean | string[];
-  to: number | boolean | string[];
+  from: SettingValue;
+  to: SettingValue;
   by: string;
   at: string;
 }
@@ -264,6 +368,7 @@ export interface SettingsView {
   settings: BookSettings;
   defaults: BookSettings;
   limits: typeof SETTING_LIMITS;
+  ruleLimits: typeof RULE_LIMITS;
   updatedAt: string | null;
   updatedBy: string | null;
   history: SettingsChangeRecord[];
@@ -283,12 +388,13 @@ export async function getSettingsView(): Promise<SettingsView> {
     settings,
     defaults: defaultSettings(),
     limits: SETTING_LIMITS,
+    ruleLimits: RULE_LIMITS,
     updatedAt: row?.updatedAt ? new Date(row.updatedAt).toISOString() : null,
     updatedBy: row?.updatedBy ?? null,
     history: changes.map((c) => ({
       field: c.field as SettingKey,
-      from: c.from as number | boolean | string[],
-      to: c.to as number | boolean | string[],
+      from: c.from as SettingValue,
+      to: c.to as SettingValue,
       by: c.by,
       at: new Date(c.createdAt).toISOString(),
     })),
@@ -300,13 +406,38 @@ function invalid(message: string): never {
 }
 
 /**
+ * A patch of type rules over the current ones: only the types and fields
+ * present change, each a whole number within RULE_LIMITS.
+ */
+function checkTypeRules(patch: unknown, current: MarketTypeRules): MarketTypeRules {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) invalid("Market type rules must be an object");
+  const next = Object.fromEntries(MARKET_TYPES.map((t) => [t, { ...current[t] }])) as MarketTypeRules;
+  for (const [type, row] of Object.entries(patch as Record<string, unknown>)) {
+    if (!(MARKET_TYPES as readonly string[]).includes(type)) invalid(`"${type}" isn't a market type`);
+    if (!row || typeof row !== "object") invalid(`The ${type} rules must be an object`);
+    for (const [field, v] of Object.entries(row as Record<string, unknown>)) {
+      if (!(RULE_FIELDS as readonly string[]).includes(field)) invalid(`"${field}" isn't a market type rule`);
+      const { min, max } = RULE_LIMITS[field as keyof MarketTypeRule];
+      if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > max) {
+        invalid(`${type} ${field} must be a whole number from ${min} to ${max}`);
+      }
+      next[type as MarketType][field as keyof MarketTypeRule] = v;
+    }
+  }
+  return next;
+}
+
+/**
  * Apply an admin's edit. Only the keys present change; each is checked
  * against SETTING_LIMITS and the result against the cross-field rule
  * (min stake ≤ max stake; an auto-adjust step of 0 or ≥ ₦1,000) before anything is written. Unchanged values
  * are skipped, so the log only records real moves.
  */
 export async function updateBookSettings(
-  patch: { [K in SettingKey]?: BookSettings[K] | undefined },
+  patch: { [K in Exclude<SettingKey, "marketTypeRules">]?: BookSettings[K] | undefined } & {
+    /** Only the types and fields present change (checkTypeRules). */
+    marketTypeRules?: Record<string, Record<string, number>> | undefined;
+  },
   by: string,
 ): Promise<SettingsView> {
   clearSettingsCache(); // validate against what's stored, not a cached copy
@@ -319,6 +450,10 @@ export async function updateBookSettings(
     if (key === "internationalTrading") {
       if (typeof v !== "boolean") invalid("International trading must be on or off");
       next.internationalTrading = v;
+      continue;
+    }
+    if (key === "marketTypeRules") {
+      next.marketTypeRules = checkTypeRules(v, current.marketTypeRules);
       continue;
     }
     if (isTopicKey(key)) {

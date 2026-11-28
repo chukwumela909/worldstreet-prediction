@@ -1,4 +1,5 @@
 import { getBookPricing } from "@/lib/book-pricing";
+import { topicPattern } from "@/lib/market-types";
 
 /**
  * Paused markets — the desk's emergency stop for a whole topic (Admin →
@@ -11,15 +12,9 @@ import { getBookPricing } from "@/lib/book-pricing";
  * Keep the rule in step with services/api/src/trading/paused.ts.
  */
 
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-function pausedPattern(topics: readonly string[]): RegExp | null {
-  const words = topics.map((t) => t.trim()).filter(Boolean);
-  if (words.length === 0) return null;
-  // a slug's dashes count as spaces: "up or down" also pauses "up-or-down"
-  const alts = words.map((w) => escape(w).replace(/ /g, "[\\s-]+"));
-  return new RegExp(`(^|[^a-z0-9])(${alts.join("|")})($|[^a-z0-9])`, "i");
-}
+// whole words, case-blind; a slug's dashes count as spaces, so "up or
+// down" also pauses "up-or-down" (the same rule as the market types')
+const pausedPattern = topicPattern;
 
 /** Whether any of these names belongs to a paused market. */
 export function isPaused(

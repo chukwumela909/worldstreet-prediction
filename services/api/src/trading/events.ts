@@ -4,6 +4,7 @@ import {
   winningOutcome,
   type BayseEventLive,
 } from "./bayse.js";
+import type { CountWindow } from "./market-types.js";
 import { PAYOUT_PER_SHARE_KOBO } from "./ledger.js";
 import { loadWorldstreetEvents } from "./worldstreet.js";
 import { fetchPolymarketEvent, isPolymarketId } from "./polymarket/index.js";
@@ -60,6 +61,13 @@ export interface TradableEvent {
   resolutionDate: string;
   /** Bayse's automated short-cycle series; never true for our own. */
   countdown: boolean;
+  /** The source's own category ("SOCIAL MEDIA" on Bayse; ours: the desk's); "" when none. */
+  category?: string;
+  /**
+   * A count market's counting window, as the source states it
+   * (market-types.ts). Absent off Bayse; null on Bayse when none is stated.
+   */
+  countWindow?: CountWindow | null;
   markets: TradableMarket[];
   /**
    * A Bayse game's kickoff, ISO — betting stops there. Absent when the
@@ -67,6 +75,16 @@ export interface TradableEvent {
    * the trade route refuses rather than guess (bayse.ts kickoffOf).
    */
   kickoff?: string | null;
+}
+
+/** The earliest of a Bayse event's closing time, its window's end and its resolution, ISO; "" when none. */
+export function closingOf(event: Pick<BayseEventLive, "closingDate" | "resolutionDate" | "countWindow">): string {
+  const times = [
+    Date.parse(event.closingDate),
+    event.countWindow?.endMs ?? NaN,
+    Date.parse(event.resolutionDate),
+  ].filter((t) => Number.isFinite(t));
+  return times.length > 0 ? new Date(Math.min(...times)).toISOString() : "";
 }
 
 function fromBayse(event: BayseEventLive): TradableEvent {
@@ -79,11 +97,15 @@ function fromBayse(event: BayseEventLive): TradableEvent {
     status: event.status,
     // Bayse often leaves closingDate empty (daily "number of X posts"
     // markets, for one) and keeps the market open until it resolves —
-    // after the result is known. With no closing time, betting stops at
-    // the resolution time, as the website already shows it.
-    closingDate: event.closingDate || event.resolutionDate,
+    // after the result is known. Betting stops at the earliest of its
+    // closing time, the end of the counting window it states (a "by 1PM"
+    // count ends at 1 PM, not at the 11:59 PM resolution) and the
+    // resolution time.
+    closingDate: closingOf(event),
     resolutionDate: event.resolutionDate,
     countdown: event.countdown,
+    category: event.category,
+    countWindow: event.countWindow,
     markets: event.markets.map((m) => ({
       id: m.id,
       title: m.title,
@@ -112,6 +134,7 @@ export function fromWorldstreet(
     closingDate: event.closesAt?.toISOString() ?? "",
     resolutionDate: event.resolutionDate?.toISOString() ?? "",
     countdown: false,
+    category: event.category ?? "",
     markets: markets.map((m) => ({
       id: m.marketId,
       title: m.title,

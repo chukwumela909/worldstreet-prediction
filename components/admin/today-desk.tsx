@@ -27,6 +27,7 @@ import { BookRiskStrip } from "@/components/admin/book-risk";
 import { ATTENTION, MarketRow } from "@/components/admin/local-desk";
 import { LinkedGone, useLinkedItem } from "@/components/admin/linked-item";
 import { FLAG_TONE } from "@/components/admin/risk-flags";
+import { TypeProfit } from "@/components/admin/type-profit";
 
 /**
  * Today: the desk's one inbox. The owner's headline numbers on top
@@ -168,6 +169,8 @@ export function TodayDesk() {
       ) : (
         <ToDo data={data} queue={queue} reloadKey={reloads} onChanged={reload} />
       )}
+      {/* after what needs doing: how each kind of market is paying */}
+      {!showCleared && <TypeProfit reloadKey={reloads} />}
     </div>
   );
 }

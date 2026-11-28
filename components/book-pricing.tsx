@@ -1,7 +1,6 @@
 "use client";
 
 import { createContext, useContext, useMemo, type ReactNode } from "react";
-import type { MarketEvent } from "@/types/market";
 import type { BookPricing } from "@/lib/book-pricing";
 import { useMyMaxStakeKobo } from "@/lib/naira-wallet";
 import {
@@ -10,6 +9,8 @@ import {
   isNearCertain,
   quoteKobo,
   quoteMultiplier,
+  typeMaxStakeKobo,
+  type QuoteEvent,
 } from "@/lib/book";
 
 /**
@@ -39,7 +40,9 @@ export function BookPricingProvider({
  * `quoteKobo` / `quoteMultiplier` take the outcome's auto-rise as an
  * optional third argument: the bet slip and the market page's outcome
  * rows read it from useMarketRises (lib/use-market-rises.ts) and pass
- * it; cards and lists leave it out and show the base price.
+ * it; cards and lists leave it out and show the base price. The fourth,
+ * the market's own title, settles its type (lib/market-types.ts) where
+ * the event's titles alone don't — the slip and outcome rows pass it.
  *
  * `international` is true only while the API's admin switch is on; with
  * it off an international outcome has no quote (0) and its multiple is
@@ -55,13 +58,26 @@ export function useQuote() {
   const myMaxStakeKobo = useMyMaxStakeKobo();
   return useMemo(
     () => ({
-      quoteKobo: (event: Pick<MarketEvent, "source">, price: string, riseBps = 0) =>
-        quoteKobo(event, price, pricing, riseBps),
-      quoteMultiplier: (event: Pick<MarketEvent, "source">, price: string, riseBps = 0) =>
-        quoteMultiplier(event, price, pricing, riseBps),
+      quoteKobo: (event: QuoteEvent, price: string, riseBps = 0, marketTitle?: string) =>
+        quoteKobo(event, price, pricing, riseBps, marketTitle),
+      quoteMultiplier: (event: QuoteEvent, price: string, riseBps = 0, marketTitle?: string) =>
+        quoteMultiplier(event, price, pricing, riseBps, marketTitle),
       /** Off sale: priced above the desk's ceiling, almost decided. */
-      nearCertain: (event: Pick<MarketEvent, "source">, price: string, riseBps = 0) =>
-        isNearCertain(event, price, pricing, riseBps),
+      nearCertain: (event: QuoteEvent, price: string, riseBps = 0, marketTitle?: string) =>
+        isNearCertain(event, price, pricing, riseBps, marketTitle),
+      /**
+       * The most one bet on this market may stake: the limit below, or the
+       * market type's own cap when that's lower (the API scales the type's
+       * cap by the customer's stake level too, and says so if it bites).
+       */
+      maxStakeFor: (event: QuoteEvent, marketTitle?: string) => {
+        const cap = typeMaxStakeKobo(event, pricing, marketTitle);
+        const max = Math.min(
+          pricing?.maxStakeKobo ?? DEFAULT_MAX_STAKE_KOBO,
+          myMaxStakeKobo ?? Number.POSITIVE_INFINITY,
+        );
+        return cap > 0 ? Math.min(max, cap) : max;
+      },
       international: pricing?.internationalTrading === true,
       autoAdjusting: (pricing?.autoSpreadStepKobo ?? 0) > 0,
       minStakeKobo: pricing?.minStakeKobo ?? DEFAULT_MIN_STAKE_KOBO,

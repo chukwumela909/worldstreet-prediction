@@ -219,6 +219,158 @@ export async function fetchProfitAndLoss(): Promise<ProfitAndLoss> {
   return res.data;
 }
 
+/* ---------- profit by market type ---------- */
+
+/** One market type's settled bets over a window, the house's side. */
+export interface TypeProfitRow {
+  type: string;
+  label: string;
+  bets: number;
+  customers: number;
+  stakedKobo: number;
+  paidKobo: number;
+  /** stakedKobo − paidKobo: positive = the house made money. */
+  houseKobo: number;
+}
+
+export interface TopWinner {
+  authUserId: string;
+  username: string;
+  /** What the customer is up on the type: payouts − stakes. */
+  resultKobo: number;
+  bets: number;
+}
+
+export interface ProfitByType {
+  last7Days: TypeProfitRow[];
+  last30Days: TypeProfitRow[];
+  allTime: TypeProfitRow[];
+  /** The 5 customers up most on each type over the last 30 days. */
+  topWinners: Record<string, TopWinner[]>;
+}
+
+export async function fetchProfitByType(): Promise<ProfitByType> {
+  const res = await apiFetch<{ data: ProfitByType }>("/v1/admin/pnl/by-type");
+  return res.data;
+}
+
+/* ---------- categories ---------- */
+
+export type CategoryState = "live" | "stopped" | "paused" | "partly";
+
+export interface CategoryRow {
+  /** "social", or "social:tweets" for a sub-category. */
+  key: string;
+  type: string;
+  label: string;
+  /** What the buttons add to / remove from the topic lists; empty = no buttons. */
+  words: string[];
+  state: CategoryState;
+  /** null when Bayse's open list couldn't be read. */
+  openMarkets: number | null;
+  pausedMarkets: number | null;
+  stoppedMarkets: number | null;
+  betsToday: number;
+  stakedTodayKobo: number;
+  bets7d: number;
+  staked7dKobo: number;
+  house7dKobo: number;
+  subs: CategoryRow[];
+}
+
+export interface CategoriesView {
+  rows: CategoryRow[];
+  pausedTopics: string[];
+  stoppedTopics: string[];
+  openListAt: string | null;
+}
+
+export async function fetchCategories(): Promise<CategoriesView> {
+  const res = await apiFetch<{ data: CategoriesView }>("/v1/admin/categories");
+  return res.data;
+}
+
+/* ---------- announcements ---------- */
+
+export interface AnnouncementContent {
+  subject: string;
+  title: string;
+  /** Paragraphs split by a blank line; {name} becomes the customer's first name. */
+  body: string;
+  buttonLabel: string;
+  buttonUrl: string;
+}
+
+export type AudienceKind = "all" | "active30" | "type";
+
+export interface AnnouncementAudience {
+  kind: AudienceKind;
+  type?: string;
+}
+
+export interface AnnouncementRecord {
+  announcementId: string;
+  subject: string;
+  title: string;
+  body: string;
+  buttonLabel: string;
+  buttonUrl: string;
+  audience: AudienceKind;
+  audienceType: string;
+  audienceLabel: string;
+  status: "sending" | "sent" | "stopped";
+  recipients: number;
+  sent: number;
+  failed: number;
+  lastError: string;
+  createdBy: string;
+  stoppedBy: string;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+export interface AnnouncementsView {
+  /** Email is set up on the API (Resend, a sender and SITE_URL). */
+  configured: boolean;
+  audienceTypes: { type: string; label: string }[];
+  announcements: AnnouncementRecord[];
+}
+
+export interface AnnouncementPreview {
+  recipients: number;
+  subject: string;
+  html: string;
+  text: string;
+}
+
+export async function fetchAnnouncements(): Promise<AnnouncementsView> {
+  const res = await apiFetch<{ data: AnnouncementsView }>("/v1/admin/announcements");
+  return res.data;
+}
+
+export function previewAnnouncement(
+  content: AnnouncementContent,
+  audience: AnnouncementAudience,
+): Promise<AnnouncementPreview> {
+  return adminPost("/v1/admin/announcements/preview", { content, audience });
+}
+
+export function testAnnouncement(content: AnnouncementContent, to: string): Promise<{ sent: boolean }> {
+  return adminPost("/v1/admin/announcements/test", { content, to });
+}
+
+export function sendAnnouncement(
+  content: AnnouncementContent,
+  audience: AnnouncementAudience,
+  expectedRecipients: number,
+): Promise<{ announcement: AnnouncementRecord }> {
+  return adminPost("/v1/admin/announcements", { content, audience, expectedRecipients });
+}
+
+export function stopAnnouncement(announcementId: string): Promise<{ announcement: AnnouncementRecord }> {
+  return adminPost(`/v1/admin/announcements/${encodeURIComponent(announcementId)}/stop`, {});
+}
+
 export async function fetchBookRisk(): Promise<BookRisk> {
   const res = await apiFetch<{ data: BookRisk }>("/v1/admin/risk");
   return res.data;
@@ -1051,13 +1203,35 @@ export interface BookSettings {
   withdrawalReviewKobo: number;
   /** The most the whole book may stand to lose at once, kobo; bets adding past it are refused; 0 = off. */
   maxBookLossKobo: number;
+  /** Each market type's own limits (Settings → Market types); absent on an older API. */
+  marketTypeRules?: MarketTypeRules;
 }
+
+/** One market type's limits, on top of the book's own — the tighter wins. 0 = off for every field. */
+export interface MarketTypeRule {
+  /** Basis points added to the base margin; 100 = 1 point. */
+  extraSpreadBps: number;
+  /** Most per bet, kobo. */
+  maxStakeKobo: number;
+  /** Most per customer on one market, all bets together, kobo. */
+  maxStakePerMarketKobo: number;
+  /** Most per customer per day across the type, kobo. */
+  maxDailyStakeKobo: number;
+  /** The most the house may lose on one market of the type, kobo. */
+  maxMarketLossKobo: number;
+  /** The most the house may lose on the whole type today, kobo — then it closes until midnight. */
+  maxDailyLossKobo: number;
+  /** Count markets take bets only this many hours into their count. */
+  betWindowHours: number;
+}
+
+export type MarketTypeRules = Record<string, MarketTypeRule>;
 
 export type BookSettingKey = keyof BookSettings;
 
 /** The settings that are numbers — every one but the on/off switch. */
 export type NumericBookSettingKey = {
-  [K in BookSettingKey]: BookSettings[K] extends number ? K : never;
+  [K in BookSettingKey]-?: BookSettings[K] extends number ? K : never;
 }[BookSettingKey];
 
 export interface SettingLimit {
@@ -1068,8 +1242,9 @@ export interface SettingLimit {
 /** One saved edit, from the audit trail. */
 export interface BookSettingChange {
   field: BookSettingKey;
-  from: number | boolean | string[];
-  to: number | boolean | string[];
+  /** A rules object for marketTypeRules; a number, switch or list otherwise. */
+  from: number | boolean | string[] | MarketTypeRules;
+  to: number | boolean | string[] | MarketTypeRules;
   by: string;
   at: string;
 }
@@ -1079,6 +1254,8 @@ export interface BookSettingsState {
   defaults: BookSettings;
   /** Allowed range per numeric setting, in the API's units. */
   limits: Partial<Record<NumericBookSettingKey, SettingLimit>>;
+  /** Allowed range per market-type rule field; absent on an older API. */
+  ruleLimits?: Partial<Record<keyof MarketTypeRule, SettingLimit>>;
   updatedAt: string | null;
   updatedBy: string | null;
   /** Newest first, up to 30. */
@@ -1135,7 +1312,10 @@ export async function fetchBookSettings(): Promise<BookSettingsState> {
  * as 400 INVALID_SETTINGS with a message written for the admin.
  */
 export async function updateBookSettings(
-  patch: Partial<BookSettings>,
+  patch: Partial<Omit<BookSettings, "marketTypeRules">> & {
+    /** Only the types and fields present change. */
+    marketTypeRules?: Record<string, Partial<MarketTypeRule>>;
+  },
 ): Promise<BookSettingsState> {
   try {
     const res = await apiFetch<{ data: BookSettingsState }>("/v1/admin/settings", {

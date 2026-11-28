@@ -1,6 +1,7 @@
 import { unstable_cache } from "next/cache";
 import { API_BASE } from "@/lib/auth-config";
 import { DEFAULT_MAX_STAKE_KOBO, DEFAULT_MIN_STAKE_KOBO } from "@/lib/book";
+import type { MarketTypesFeed } from "@/lib/market-types";
 
 /**
  * The book's pricing parameters, read from the API — the one place they
@@ -49,6 +50,12 @@ export interface BookPricing {
    * no bets and are hidden (lib/paused.ts). [] from an older API.
    */
   pausedTopics: string[];
+  /**
+   * The types the book prices apart (lib/market-types.ts): their words,
+   * extra spread, per-bet cap and bet window. null from an older API —
+   * every market is then "other", with no extra.
+   */
+  marketTypes: MarketTypesFeed | null;
   /** Smallest stake one order may carry, kobo. */
   minStakeKobo: number;
   /** Largest stake one order may carry, kobo. */
@@ -70,6 +77,36 @@ const isKobo = (v: unknown): v is number =>
 
 const isSpread = (v: unknown): v is number =>
   typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= MAX_SPREAD_BPS;
+
+const isCount = (v: unknown, max: number): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= max;
+
+/** A record of numbers from the feed, each checked; anything else dropped. */
+function numbers(v: unknown, max: number): Record<string, number> {
+  if (typeof v !== "object" || v === null) return {};
+  return Object.fromEntries(Object.entries(v).filter(([, n]) => isCount(n, max))) as Record<string, number>;
+}
+
+/** The feed's `marketTypes`, or null when it's missing or malformed. */
+function parseMarketTypes(v: unknown): MarketTypesFeed | null {
+  if (typeof v !== "object" || v === null) return null;
+  const d = v as Record<string, unknown>;
+  if (!Array.isArray(d.order) || typeof d.words !== "object" || d.words === null) return null;
+  const order = d.order.filter((t): t is string => typeof t === "string");
+  const words = Object.fromEntries(
+    Object.entries(d.words as Record<string, unknown>).map(([type, list]) => [
+      type,
+      Array.isArray(list) ? list.filter((w): w is string => typeof w === "string" && w.trim() !== "") : [],
+    ]),
+  );
+  return {
+    order,
+    words,
+    extraSpreadBps: numbers(d.extraSpreadBps, MAX_SPREAD_BPS),
+    maxStakeKobo: numbers(d.maxStakeKobo, Number.MAX_SAFE_INTEGER),
+    betWindowHours: numbers(d.betWindowHours, 24),
+  };
+}
 
 /** The API's `data`, or null when it doesn't carry a usable spread. */
 function parsePricing(data: unknown): BookPricing | null {
@@ -94,6 +131,7 @@ function parsePricing(data: unknown): BookPricing | null {
     pausedTopics: Array.isArray(d.pausedTopics)
       ? d.pausedTopics.filter((t): t is string => typeof t === "string" && t.trim() !== "")
       : [],
+    marketTypes: parseMarketTypes(d.marketTypes),
     minStakeKobo,
     maxStakeKobo,
   };
@@ -135,7 +173,7 @@ const getCachedPricing = unstable_cache(
   fetchPricing,
   // a new key whenever the shape changes (v3: the Local spread and the
   // auto-adjusting spread), so a cached entry of an old shape is never served
-  ["book-pricing-v6", API_BASE],
+  ["book-pricing-v7", API_BASE],
   { revalidate: 60, tags: ["book-pricing"] },
 );
 
