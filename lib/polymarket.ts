@@ -24,7 +24,6 @@ import { getPausedTopics, isPaused } from "@/lib/paused";
  */
 
 const GAMMA_BASE = "https://gamma-api.polymarket.com";
-const CLOB_BASE = "https://clob.polymarket.com";
 const DATA_API_BASE = "https://data-api.polymarket.com";
 /**
  * These are awaited during a page render, so an upstream that hangs
@@ -666,45 +665,51 @@ export const getHotTopics = unstable_cache(
 );
 
 /* ------------------------------------------------------------------ */
-/* Price history (CLOB)                                                */
+/* Price history (Polymarket data API)                                  */
 /* ------------------------------------------------------------------ */
 
 /**
- * Timeframe → CLOB `interval` + `fidelity` (minutes per point). Fidelities
- * are picked so each window returns roughly the point count the charts
- * were designed around; the CLOB rejects fidelities too fine for a long
- * interval (1w/fidelity=1 returns nothing), so these are not arbitrary.
+ * Timeframe → `interval` + `bucket_seconds` (seconds per point). Buckets are
+ * picked so each window returns roughly the point count the charts were
+ * designed around. The API has floors (300 for 1w, 600 for 1m and max), and
+ * for `max` only 10800 and 43200 cover a market's full history.
  */
-const CLOB_INTERVALS: Record<HistoryWindow, { interval: string; fidelity: number }> = {
-  "1H": { interval: "1h", fidelity: 1 },   // ~61 pts
-  "6H": { interval: "6h", fidelity: 5 },   // ~73 pts
-  "1D": { interval: "1d", fidelity: 15 },  // ~97 pts
-  "1W": { interval: "1w", fidelity: 60 },  // ~169 pts
-  "1M": { interval: "1m", fidelity: 360 }, // ~121 pts
-  ALL: { interval: "max", fidelity: 1440 },// ~1 pt/day
+const HISTORY_INTERVALS: Record<
+  HistoryWindow,
+  { interval: string; bucketSeconds: number }
+> = {
+  "1H": { interval: "1h", bucketSeconds: 60 },     // ~60 pts
+  "6H": { interval: "6h", bucketSeconds: 300 },    // ~72 pts
+  "1D": { interval: "1d", bucketSeconds: 900 },    // ~97 pts
+  "1W": { interval: "1w", bucketSeconds: 3600 },   // ~169 pts
+  "1M": { interval: "1m", bucketSeconds: 21_600 }, // ~121 pts
+  ALL: { interval: "max", bucketSeconds: 43_200 }, // 2 pts/day
   /** dense window used by the hero chart */
-  HERO: { interval: "1m", fidelity: 60 },  // ~720 pts
+  HERO: { interval: "1m", bucketSeconds: 3600 },   // ~720 pts
 };
 
-interface ClobHistoryPoint {
+interface HistoryPoint {
   /** unix seconds */
-  t: number;
+  timestamp: number;
   /** probability 0–1 */
-  p: number;
+  price: number;
 }
 
 /**
  * Real price history for one Yes-token, as {t: ms epoch, p: percent}
  * — the same shape the synthetic series produces, so charts can swap
- * between them. Returns [] when the CLOB has no history for the token.
+ * between them. Returns [] when Polymarket has no history for the token.
+ *
+ * This is /v2 on the data API: the old CLOB /prices-history was retired and
+ * answers 410. No window comes near the 10,000-point page, so no paging.
  */
 export const getPriceHistory = unstable_cache(
   async (clobTokenId: string, tf: HistoryWindow): Promise<SeriesPoint[]> => {
-    const { interval, fidelity } = CLOB_INTERVALS[tf];
-    const url = new URL("/prices-history", CLOB_BASE);
-    url.searchParams.set("market", clobTokenId);
+    const { interval, bucketSeconds } = HISTORY_INTERVALS[tf];
+    const url = new URL("/v2/prices-history", DATA_API_BASE);
+    url.searchParams.set("token_id", clobTokenId);
     url.searchParams.set("interval", interval);
-    url.searchParams.set("fidelity", String(fidelity));
+    url.searchParams.set("bucket_seconds", String(bucketSeconds));
 
     let res: Response;
     try {
@@ -714,20 +719,20 @@ export const getPriceHistory = unstable_cache(
       });
     } catch {
       throw new PolymarketApiError(
-        "CLOB request failed (network error — Polymarket may be geoblocked in this region)",
+        "Price history request failed (network error — Polymarket may be geoblocked in this region)",
       );
     }
     if (!res.ok) {
       throw new PolymarketApiError(
-        `CLOB prices-history failed → HTTP ${res.status}`,
+        `Polymarket prices-history failed → HTTP ${res.status}`,
         res.status,
       );
     }
 
-    const body = (await res.json()) as { history?: ClobHistoryPoint[] };
-    return (body.history ?? []).map((pt) => ({
-      t: pt.t * 1000, // CLOB sends unix seconds; charts use ms
-      p: pt.p * 100, // and probabilities 0–1; charts use percent
+    const body = (await res.json()) as { data?: HistoryPoint[] };
+    return (body.data ?? []).map((pt) => ({
+      t: pt.timestamp * 1000, // the API sends unix seconds; charts use ms
+      p: pt.price * 100, // and probabilities 0–1; charts use percent
     }));
   },
   ["polymarket-price-history"],
